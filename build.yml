@@ -1,0 +1,177 @@
+name: Totem Swap Derle
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Java 21 kur
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Gradle kur
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.2.1
+
+      - name: Proje dosyalarini olustur
+        run: |
+          mkdir -p src/main/java/com/yusuf/totemswap/mixin src/main/resources
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'fabric-loom' version "${loom_version}"
+          }
+
+          version = project.mod_version
+          group = project.maven_group
+
+          base {
+              archivesName = project.archives_base_name
+          }
+
+          repositories {
+              maven {
+                  url = 'https://maven.fabricmc.net/'
+              }
+              mavenCentral()
+          }
+
+          dependencies {
+              minecraft "com.mojang:minecraft:${project.minecraft_version}"
+              mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+              modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+          }
+
+          tasks.withType(JavaCompile).configureEach {
+              it.options.release = 21
+              it.options.encoding = 'UTF-8'
+          }
+
+          java {
+              sourceCompatibility = JavaVersion.VERSION_21
+              targetCompatibility = JavaVersion.VERSION_21
+          }
+          EOF
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2G
+          org.gradle.parallel=true
+
+          minecraft_version=1.21.11
+          yarn_mappings=1.21.11+build.4
+          loader_version=0.18.4
+          loom_version=1.14-SNAPSHOT
+
+          mod_version=1.0.0
+          maven_group=com.yusuf.totemswap
+          archives_base_name=totemswap
+          EOF
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  maven {
+                      name = 'Fabric'
+                      url = 'https://maven.fabricmc.net/'
+                  }
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          EOF
+          cat > src/main/java/com/yusuf/totemswap/mixin/HandledScreenMixin.java <<'EOF'
+          package com.yusuf.totemswap.mixin;
+
+          import net.minecraft.client.gui.screen.ingame.HandledScreen;
+          import net.minecraft.client.gui.screen.ingame.InventoryScreen;
+          import net.minecraft.item.Items;
+          import net.minecraft.screen.slot.Slot;
+          import net.minecraft.screen.slot.SlotActionType;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.Shadow;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+          /**
+           * Envanterde (E ekrani) totemin ustune shift + sol tik yapinca,
+           * tiklamayi F tusuna basmis gibi "sol ele degistir" (SWAP, buton 40) tiklamasina cevirir.
+           */
+          @Mixin(HandledScreen.class)
+          public abstract class HandledScreenMixin {
+
+              @Shadow
+              protected abstract void onMouseClick(Slot slot, int slotId, int button, SlotActionType actionType);
+
+              @Inject(method = "onMouseClick", at = @At("HEAD"), cancellable = true)
+              private void totemswap$shiftClickTotem(Slot slot, int slotId, int button, SlotActionType actionType, CallbackInfo ci) {
+                  // sadece shift + SOL tik
+                  if (actionType != SlotActionType.QUICK_MOVE || button != 0) {
+                      return;
+                  }
+                  // sadece oyuncu envanteri ekrani (sandik vb. degil)
+                  if (!((Object) this instanceof InventoryScreen)) {
+                      return;
+                  }
+                  // sadece envanter (9-35) ve hotbar (36-44); zirh, craft ve sol el slotuna dokunma
+                  if (slot == null || slotId < 9 || slotId > 44) {
+                      return;
+                  }
+                  if (!slot.getStack().isOf(Items.TOTEM_OF_UNDYING)) {
+                      return;
+                  }
+                  // F tusuyla ayni islem: sol elle yer degistir
+                  this.onMouseClick(slot, slotId, 40, SlotActionType.SWAP);
+                  ci.cancel();
+              }
+          }
+          EOF
+          cat > src/main/resources/fabric.mod.json <<'EOF'
+          {
+            "schemaVersion": 1,
+            "id": "totemswap",
+            "version": "1.0.0",
+            "name": "Totem Swap",
+            "description": "Envanterde totemin ustune shift + sol tik yapinca totemi sol ele alir.",
+            "authors": ["Yusuf"],
+            "license": "MIT",
+            "environment": "client",
+            "mixins": ["totemswap.mixins.json"],
+            "depends": {
+              "fabricloader": ">=0.18.0",
+              "minecraft": "~1.21.11",
+              "java": ">=21"
+            }
+          }
+          EOF
+          cat > src/main/resources/totemswap.mixins.json <<'EOF'
+          {
+            "required": true,
+            "minVersion": "0.8",
+            "package": "com.yusuf.totemswap.mixin",
+            "compatibilityLevel": "JAVA_21",
+            "client": [
+              "HandledScreenMixin"
+            ],
+            "injectors": {
+              "defaultRequire": 1
+            }
+          }
+          EOF
+
+      - name: Derle
+        run: gradle build --no-daemon
+
+      - name: Release olustur (jar burada)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release delete v1.0.0 --yes --cleanup-tag || true
+          gh release create v1.0.0 build/libs/totemswap-1.0.0.jar --target "${{ github.sha }}" --title "Totem Swap 1.0.0" --notes "MC 1.21.11 - Fabric Loader 0.18.4+ - sadece istemci (client) modu"
